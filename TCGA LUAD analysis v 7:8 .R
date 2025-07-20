@@ -193,7 +193,7 @@ data_frame_res_s4_vs_norm$significant <- ifelse(
 )
 
 data_frame_res_s1_vs_s4$significant <- ifelse(
-  data_frame_res_s1_vs_s4$padj < 0.05 & abs(data_frame_res_s1_vs_norm$log2FoldChange) > 1,
+  data_frame_res_s1_vs_s4$padj < 0.05 & abs(data_frame_res_s1_vs_s4$log2FoldChange) > 1,
   "Significant", "Not Significant"
 )
 
@@ -291,7 +291,7 @@ top10_s1_vs_s4 <- rownames(DEG_s1_vs_s4_df[order(DEG_s1_vs_s4_df$padj), ])[1:50]
 #Calling of the function
 heatmap_plot(top10_s1_vs_norm, "Top 10 DEGs: Stage 1 vs Normal")
 heatmap_plot(top10_s4_vs_norm, "Top 10 DEGs: Stage 4 vs Normal")
-heatmap_plot(top10_s1_vs_s4, "Top 10 DEGs: Stage 1 vs Stage 4")
+heatmap_plot(top10_s1_vs_s4, "Top 50 DEGs: Stage 1 vs Stage 4")
 
 
 # ---------------------------------------------------------------------------------------------------------------------------
@@ -322,7 +322,7 @@ plot_gene_expression <- function(gene_id, expr_matrix, metadata, group_column = 
 }
 
 #Change the stuff here and then run the function below
-top_gene <- rownames(DEG_s1_vs_norm_df[order(DEG_s1_vs_norm_df$padj), ])[50]
+top_gene <- rownames(DEG_s1_vs_s4_df[order(DEG_s1_vs_s4_df$padj), ])[1]
 
 plot_gene_expression(top_gene, exprSet, col_data_stage)
 
@@ -359,35 +359,35 @@ ggplot(pca_plot_stages, aes(x = PC1, y = PC2, color = stage_group)) +
 
 
 
-
-
 vsd <- vst(dds_stage, blind = FALSE) 
 exprSet <- assay(vsd)
 
-# Get the genes that are significant DEGs from Stage 1 vs Stage 4
+# Get DEGs from Stage 1 vs Stage 4
 deg_genes <- rownames(DEG_s1_vs_s4_df)
 
-# Subset expression matrix to only DEGs
+# Subset to DEGs only
 exprSet_deg <- exprSet[deg_genes, ]
 
-# Transpose matrix: PCA expects samples as rows, genes as columns
-exprSet_deg_t <- t(exprSet_deg)
+# Subset only Stage 1 and Stage 4 patients
+col_data_stage_1_4 <- col_data_stage[col_data_stage$stage_group %in% c("stage1", "stage4"), ]
+exprSet_deg_stage_1_4 <- exprSet_deg[, rownames(col_data_stage_1_4)]
+
+# Transpose expression matrix for PCA
+exprSet_deg_t <- t(exprSet_deg_stage_1_4)
 
 # Run PCA
 pca <- prcomp(exprSet_deg_t, center = TRUE, scale. = TRUE)
-
-# Percent variance explained by PC1 and PC2
 percentVar <- round(100 * (pca$sdev^2 / sum(pca$sdev^2)), 1)
 
-# Create dataframe for ggplot
+# Dataframe for ggplot
 pca_df <- data.frame(
   PC1 = pca$x[,1],
   PC2 = pca$x[,2],
-  stage_group = col_data_stage$stage_group,
+  stage_group = col_data_stage_1_4$stage_group,
   sample = rownames(pca$x)
 )
 
-# Plot PCA
+# Plot
 ggplot(pca_df, aes(x = PC1, y = PC2, color = stage_group)) +
   geom_point(size = 3, alpha = 0.8) +
   labs(
@@ -399,6 +399,7 @@ ggplot(pca_df, aes(x = PC1, y = PC2, color = stage_group)) +
   theme_minimal() +
   geom_text(aes(label = sample), vjust = 1.5, size = 3, check_overlap = TRUE) +
   stat_ellipse(aes(group = stage_group), type = "norm", linetype = 2)
+
 
 
 # ------------------------------------------------------------------------------------------------------------------------------------------
@@ -447,47 +448,51 @@ dotplot(ekegg, showCategory = 10)
 # ------------------------------------------------------------------------------------------------------------------------------------------
 
 
+plot_top_degs_barplot <- function(deg_df, comparison_label = "", top_n = 10, bar_color = "steelblue") {
+  # Step 1: Remove rows with NA in padj
+  deg_df <- deg_df[!is.na(deg_df$padj), ]
+  
+  # Step 2: Select top N by padj
+  top_genes <- rownames(deg_df[order(deg_df$padj), ])[1:top_n]
+  plot_data <- deg_df[top_genes, c("gene_id", "log2FoldChange", "padj")]
+  
+  # Step 3: Clean Ensembl IDs (remove version suffix)
+  plot_data$clean_id_for_merge <- gsub("\\..*$", "", plot_data$gene_id)
+  
+  # Step 4: Map to gene symbols
+  gene_symbols_map <- AnnotationDbi::select(org.Hs.eg.db,
+                                            keys = plot_data$clean_id_for_merge,
+                                            columns = "SYMBOL",
+                                            keytype = "ENSEMBL")
+  
+  # Step 5: Remove duplicates
+  gene_symbols_map <- gene_symbols_map[!duplicated(gene_symbols_map$ENSEMBL), ]
+  
+  # Step 6: Merge back with plot data
+  plot_data_annotated <- merge(plot_data, gene_symbols_map,
+                               by.x = "clean_id_for_merge", by.y = "ENSEMBL",
+                               all.x = TRUE)
+  
+  # Step 7: Handle missing gene symbols
+  plot_data_annotated$SYMBOL[is.na(plot_data_annotated$SYMBOL)] <-
+    plot_data_annotated$clean_id_for_merge[is.na(plot_data_annotated$SYMBOL)]
+  
+  # Step 8: Order factors for plotting
+  plot_data_annotated$SYMBOL <- factor(plot_data_annotated$SYMBOL,
+                                       levels = rev(plot_data_annotated$SYMBOL[order(plot_data_annotated$padj)]))
+  
+  # Step 9: Create plot
+  ggplot(plot_data_annotated, aes(x = -log10(padj), y = SYMBOL)) +
+    geom_bar(stat = "identity", fill = bar_color) +
+    labs(title = paste("Top", top_n, "DEGs by Significance", comparison_label),
+         x = "-log10(Adjusted P-value) [Significance Level]",
+         y = "Gene Symbol") +
+    theme_minimal() +
+    theme(axis.text.y = element_text(face = "bold", size = 10),
+          plot.title = element_text(hjust = 0.5, face = "bold"))
+}
 
-plot_data_s1_vs_norm <- DEG_s1_vs_norm_df[top10_s1_vs_norm, c("gene_id", "log2FoldChange", "padj")]
-
-
-clean_ids <- gsub("\\..*$", "", plot_data_s1_vs_norm$gene_id)
-
-
-gene_symbols_map_s1_norm <- AnnotationDbi::select(org.Hs.eg.db,
-                                             keys = clean_ids, # Using the 'clean_ids' variable as requested
-                                             columns = "SYMBOL",
-                                             keytype = "ENSEMBL")
-
-
-gene_symbols_map_s1 <- gene_symbols_map_s1_norm[!duplicated(gene_symbols_map_s1$ENSEMBL), ]
-
-plot_data_s1_vs_norm$clean_id_for_merge <- clean_ids # Add cleaned ID to dataframe for merging
-
-plot_data_s1_vs_norm_annotated <- merge(plot_data_s1_vs_norm, gene_symbols_map_s1,
-                                        by.x = "clean_id_for_merge", by.y = "ENSEMBL",
-                                        all.x = TRUE)
-
-# As a safeguard: if any gene didn't get a SYMBOL mapping, use its original cleaned ID for display.
-plot_data_s1_vs_norm_annotated$SYMBOL[is.na(plot_data_s1_vs_norm_annotated$SYMBOL)] <-
-  plot_data_s1_vs_norm_annotated$clean_id_for_merge[is.na(plot_data_s1_vs_norm_annotated$SYMBOL)]
-
-# Prepare the gene symbols for plotting by ordering them.
-# We want the most significant gene (lowest padj, highest -log10(padj)) at the top of the plot.
-plot_data_s1_vs_norm_annotated$SYMBOL <- factor(plot_data_s1_vs_norm_annotated$SYMBOL,
-                                                levels = rev(plot_data_s1_vs_norm_annotated$SYMBOL[order(plot_data_s1_vs_norm_annotated$padj)]))
-
-
-ggplot(plot_data_s1_vs_norm_annotated, aes(x = -log10(padj), y = SYMBOL)) +
-  geom_bar(stat = "identity", fill = "tomato") +
-  labs(title = "Top 10 DEGs by Significance (Stage 1 vs Normal)",
-       x = "-log10(Adjusted P-value) [Significance Level]",
-       y = "Gene Symbol") +
-  theme_minimal() +
-  theme(axis.text.y = element_text(face = "bold", size = 10),
-        plot.title = element_text(hjust = 0.5, face = "bold"))
-
-
+plot_top_degs_barplot(DEG_s1_vs_s4_df, comparison_label = "(Stage 1 vs Stage 4)")
 
 
 write.csv(t(exprSet), file = "expression_matrix.csv")  
@@ -501,37 +506,35 @@ write.csv(col_data_stage["stage_group"], file = "labels.csv")
 #  Stage 1 vs All other Stages
 # ------------------------------------------------------------------------------------------------------------------------------------------
 
-
 # Match samples between expression matrix and metadata
 shared_samples <- intersect(colnames(LUAD_Matrix), rownames(col_data))
 LUAD_Matrix <- LUAD_Matrix[, shared_samples]
 col_data <- col_data[shared_samples, ]
 
 # Verify dimensions and alignment
-dim(LUAD_Matrix)  # e.g. [60660, 598]
-dim(col_data)     # e.g. [598, 95]
 stopifnot(all(colnames(LUAD_Matrix) == rownames(col_data)))
 
 # Create a copy of metadata
 col_data_new_copy <- col_data
 
-# Define stage group labels: stage1 vs combined stage 2/3/4 tumors only (no normals)
+# Define stage group labels: normal, stage1, and combined stage 2/3/4 tumors
 stage_group_234 <- ifelse(
-  col_data_new_copy$ajcc_pathologic_stage %in% c("Stage I", "Stage IA", "Stage IB"), "stage1",
-  ifelse(col_data_new_copy$ajcc_pathologic_stage %in% c("Stage II", "Stage IIA", "Stage IIB", "Stage IIIA", "Stage IIIB", "Stage IV"), "stage_2_3_4", NA)
+  col_data_new_copy$shortLetterCode == "NT", "normal",
+  ifelse(col_data_new_copy$ajcc_pathologic_stage %in% c("Stage I", "Stage IA", "Stage IB"), "stage1",
+         ifelse(col_data_new_copy$ajcc_pathologic_stage %in% c("Stage II", "Stage IIA", "Stage IIB", "Stage IIIA", "Stage IIIB", "Stage IV"), "stage_2_3_4", NA))
 )
 
-col_data_new_copy$stage_group <- factor(stage_group_234, levels = c("stage1", "stage_2_3_4"))
+col_data_new_copy$stage_group <- factor(stage_group_234, levels = c("normal", "stage1", "stage_2_3_4"))
 
-# Keep samples with defined stage_group (exclude NA and normal)
+# Keep samples with defined stage_group (exclude NA)
 keep_stage_234 <- !is.na(col_data_new_copy$stage_group)
 col_data_new_copy_stage_234 <- col_data_new_copy[keep_stage_234, ]
 count_data_stage_234 <- LUAD_Matrix[, keep_stage_234]
 
-# Verify alignment again after filtering
+# Verify alignment after filtering
 stopifnot(all(colnames(count_data_stage_234) == rownames(col_data_new_copy_stage_234)))
 
-# Create DESeq2 dataset for stage comparison
+# Create DESeq2 dataset for sthelp me why is thris ge comparison
 dds_stage_234 <- DESeqDataSetFromMatrix(
   countData = count_data_stage_234,
   colData = col_data_new_copy_stage_234,
@@ -552,6 +555,91 @@ summary(results_stage2_3_4_vs_stage1)
 vsd_stage_234 <- vst(dds_stage_234, blind = FALSE)
 exprSet_stage_234 <- assay(vsd_stage_234)
 
-# Export expression matrix and labels
-write.csv(t(exprSet_stage_234), file = "expression_matrix_stage1_vs_234.csv")
-write.csv(col_data_new_copy_stage_234["stage_group"], file = "labels_stage1_vs_234.csv")
+# Export expression matrix (samples as rows, genes as columns)
+write.csv(t(exprSet_stage_234), file = "expression_matrix_stage1_vs_234_with_normal.csv")
+
+# Export labels including normal and tumor stages
+write.csv(col_data_new_copy_stage_234["stage_group"], file = "labels_stage1_vs_234_with_normal.csv")
+
+
+
+
+
+# ------------------------------------------------------------------------------------------------------------------------------------------
+# PCA Plot for Stage 1 vs Stage 2/3/4 (Reusing Existing DESeq2 Output, No Re-run)
+# ------------------------------------------------------------------------------------------------------------------------------------------
+
+# Filter out normals — keep only stage1 and stage_2_3_4
+stage1_vs_other_stages_data <- col_data_new_copy_stage_234$stage_group %in% c("stage1", "stage_2_3_4")
+col_data_stage1_vs_other <- col_data_new_copy_stage_234[stage1_vs_other_stages_data, ]
+expr_stage1_vs_other <- assay(vsd_stage_234)[, stage1_vs_other_stages_data]
+
+# Transpose expression matrix for PCA (samples as rows)
+expr_stage1_vs_other_t <- t(expr_stage1_vs_other)
+
+# Run PCA
+pca_stage1_vs_other <- prcomp(expr_stage1_vs_other_t, center = TRUE, scale. = TRUE)
+
+# Calculate variance explained
+percentVar_stage1_vs_other <- round(100 * (pca_stage1_vs_other$sdev^2 / sum(pca_stage1_vs_other$sdev^2)), 1)
+
+# Create dataframe for plotting
+pca_df_stage1_vs_other <- data.frame(
+  PC1 = pca_stage1_vs_other$x[, 1],
+  PC2 = pca_stage1_vs_other$x[, 2],
+  stage_group = col_data_stage1_vs_other$stage_group,
+  sample = rownames(pca_stage1_vs_other$x)
+)
+
+ggplot(pca_df_stage1_vs_other, aes(x = PC1, y = PC2, color = stage_group)) +
+  geom_point(size = 3, alpha = 0.8) +
+  stat_ellipse(aes(group = stage_group), type = "norm", linetype = 2) +
+  scale_color_manual(values = c("stage1" = "lightgreen", "stage_2_3_4" = "red")) +
+  labs(
+    title = "PCA of LUAD Tumors: Stage 1 vs Stage 2/3/4",
+    x = paste0("PC1: ", percentVar_stage1_vs_other[1], "% variance"),
+    y = paste0("PC2: ", percentVar_stage1_vs_other[2], "% variance"),
+    color = "Stage Group"
+  ) +
+  theme_minimal()
+
+
+
+
+#Re-define stage_group with combined stages 2,3,4 (plus stage 1 and normal)
+stage_group_234 <- ifelse(
+  col_data$shortLetterCode == "NT", "normal",
+  ifelse(col_data$ajcc_pathologic_stage %in% c("Stage I", "Stage IA", "Stage IB"), "stage1",
+         ifelse(col_data$ajcc_pathologic_stage %in% c("Stage II", "Stage IIA", "Stage IIB", "Stage IIIA", "Stage IIIB", "Stage IV"), "stage_2_3_4", NA))
+)
+
+col_data$stage_group <- factor(stage_group_234, levels = c("normal", "stage1", "stage_2_3_4"))
+
+# Now subset count data and metadata for samples with non-NA group
+keep_samples <- !is.na(col_data$stage_group)
+count_data_stage <- LUAD_Matrix[, keep_samples]
+col_data_stage <- col_data[keep_samples, ]
+
+# Create a new DESeq2 dataset with the updated stage_group
+dds_stage <- DESeqDataSetFromMatrix(
+  countData = count_data_stage,
+  colData = data.frame(stage_group = col_data_stage$stage_group, row.names = rownames(col_data_stage)),
+  design = ~ stage_group
+)
+
+dds_stage <- dds_stage[rowSums(counts(dds_stage)) > 10, ]
+
+dds_stage <- DESeq(dds_stage)
+
+# Now get results for stage_2_3_4 vs stage1 (no need to run DESeq2 twice)
+results_stage2_3_4_vs_stage1 <- results(dds_stage, contrast = c("stage_group", "stage_2_3_4", "stage1"))
+summary(results_stage2_3_4_vs_stage1)
+
+# Convert to dataframe and filter DEGs as you normally do
+df_results <- as.data.frame(results_stage2_3_4_vs_stage1)
+DEG_s2_3_4_vs_s1_df <- subset(df_results, padj < 0.05 & abs(log2FoldChange) > 1)
+DEG_s2_3_4_vs_s1_df$gene_id <- rownames(DEG_s2_3_4_vs_s1_df)
+
+
+plot_top_degs_barplot(DEG_s2_3_4_vs_s1_df, top_n = 50, comparison_label = "(Stage 1 vs Stage 2,3 and 4)")
+

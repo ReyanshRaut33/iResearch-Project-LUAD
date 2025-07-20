@@ -1298,104 +1298,258 @@ DEG_s4_vs_norm_df$clean_id <- sub("\\..*", "", DEG_s4_vs_norm_df$gene_id)
 upregulated_df_s4_vs_norm <- DEG_s4_vs_norm_df[
   DEG_s4_vs_norm_df$log2FoldChange > 1 & DEG_s4_vs_norm_df$padj < 0.05,]
 
-# ------------------------------------------------------------------------------------------------------------------------------------------
-#Get the upregulated genes between stage 2 and normal
-# ------------------------------------------------------------------------------------------------------------------------------------------
+# --------------------------------------------------------------------------
+# Identify upregulated genes between Stage 2 and Normal using DESeq2
+# --------------------------------------------------------------------------
 
-# Clean and classify pathological stage into stage groups
+# Assign detailed stage groups, prioritizing NT as 'normal'
 stage_group_detailed <- ifelse(col_data_copy$shortLetterCode == "NT", "normal",
                                ifelse(col_data_copy$ajcc_pathologic_stage %in% c("Stage I", "Stage IA", "Stage IB"), "stage1",
                                       ifelse(col_data_copy$ajcc_pathologic_stage %in% c("Stage II", "Stage IIA", "Stage IIB"), "stage2",
                                              ifelse(col_data_copy$ajcc_pathologic_stage %in% c("Stage IIIA", "Stage IIIB"), "stage3",
                                                     ifelse(col_data_copy$ajcc_pathologic_stage == "Stage IV", "stage4", NA)))))
 
-col_data_copy$stage_group_detailed <- factor(stage_group_detailed, levels = c("normal", "stage1", "stage2", "stage3", "stage4"))
+# Add to colData
+col_data_copy$stage_group_detailed <- factor(
+  stage_group_detailed,
+  levels = c("normal", "stage1", "stage2", "stage3", "stage4")
+)
 
+# Filter for samples that are either 'normal' or 'stage2'
 keep_stage2 <- col_data_copy$stage_group_detailed %in% c("normal", "stage2")
 col_data_stage2 <- col_data_copy[keep_stage2, ]
 count_data_stage2 <- count_data_copy[, keep_stage2]
 
+# Create DESeq2 object
 dds_stage2 <- DESeqDataSetFromMatrix(
   countData = count_data_stage2,
-  colData = data.frame(stage_group_detailed = col_data_stage2$stage_group_detailed, row.names = colnames(count_data_stage2)),
+  colData = data.frame(stage_group_detailed = col_data_stage2$stage_group_detailed,
+                       row.names = colnames(count_data_stage2)),
   design = ~ stage_group_detailed
 )
 
+# Filter low count genes
 dds_stage2 <- dds_stage2[rowSums(counts(dds_stage2)) > 10, ]
+
+# Run DESeq2
 dds_stage2 <- DESeq(dds_stage2)
 
-results_stage2_vs_normal <- results(dds_stage2, contrast = c("stage_group_detailed", "stage2", "normal"))
-data_frame_res_s2_vs_norm <- as.data.frame(results_stage2_vs_normal)
-data_frame_res_s2_vs_norm$gene_id <- rownames(data_frame_res_s2_vs_norm)
+# Get results for Stage 2 vs Normal
+res_stage2_vs_normal <- results(dds_stage2, contrast = c("stage_group_detailed", "stage2", "normal"))
+res_df_stage2_vs_normal <- as.data.frame(res_stage2_vs_normal)
+res_df_stage2_vs_normal$gene_id <- rownames(res_df_stage2_vs_normal)
 
-DEG_s2_vs_norm_df <- subset(
-  x = data_frame_res_s2_vs_norm,
-  subset = (pvalue < 0.05 & abs(log2FoldChange) > 1)
+# Add clean Ensembl IDs (strip version suffix)
+res_df_stage2_vs_normal$clean_id <- sub("\\..*", "", res_df_stage2_vs_normal$gene_id)
+
+# Filter significantly differentially expressed genes (padj < 0.05, |log2FC| > 1)
+DEGs_stage2_vs_normal <- subset(
+  res_df_stage2_vs_normal,
+  padj < 0.05 & abs(log2FoldChange) > 1
 )
 
+# Extract upregulated genes (log2FC > 1)
+upregulated_df_s2_vs_norm <- DEGs_stage2_vs_normal[DEGs_stage2_vs_normal$log2FoldChange > 1, ]
 
-
-# Add column with version-stripped Ensembl IDs (remove suffix after dot)
-DEG_s2_vs_norm_df$clean_id <- sub("\\..*", "", DEG_s2_vs_norm_df$gene_id)
-
-# Filter for significantly upregulated genes only (log2FC > 1, padj < 0.05)
-upregulated_df_s2_vs_norm <- DEG_s2_vs_norm_df[
-  DEG_s2_vs_norm_df$log2FoldChange > 1 & DEG_s2_vs_norm_df$padj < 0.05, 
-]
-
-
-
-
-
+# View number of upregulated genes
+cat("Upregulated genes (Stage2 vs Normal):", nrow(upregulated_df_s2_vs_norm), "\n")
 # ------------------------------------------------------------------------------------------------------------------------------------------
 #Get the upregulated genes between stage 3 and normal
 # ------------------------------------------------------------------------------------------------------------------------------------------
 
-
-
-
-# Create stage group detailed (including stage3)
+# Assign stage group labels (if not already done)
 stage_group_detailed <- ifelse(col_data_copy$shortLetterCode == "NT", "normal",
                                ifelse(col_data_copy$ajcc_pathologic_stage %in% c("Stage I", "Stage IA", "Stage IB"), "stage1",
                                       ifelse(col_data_copy$ajcc_pathologic_stage %in% c("Stage II", "Stage IIA", "Stage IIB"), "stage2",
                                              ifelse(col_data_copy$ajcc_pathologic_stage %in% c("Stage IIIA", "Stage IIIB"), "stage3",
                                                     ifelse(col_data_copy$ajcc_pathologic_stage == "Stage IV", "stage4", NA)))))
 
-col_data_copy$stage_group_detailed <- factor(stage_group_detailed, levels = c("normal", "stage1", "stage2", "stage3", "stage4"))
+# Update column with stage group info
+col_data_copy$stage_group_detailed <- factor(
+  stage_group_detailed,
+  levels = c("normal", "stage1", "stage2", "stage3", "stage4")
+)
 
-# Filter for normal and stage3 samples only
+# Filter only 'normal' and 'stage3' samples
 keep_stage3 <- col_data_copy$stage_group_detailed %in% c("normal", "stage3")
 col_data_stage3 <- col_data_copy[keep_stage3, ]
 count_data_stage3 <- count_data_copy[, keep_stage3]
 
-# Create DESeq2 dataset for stage3 vs normal
+# Build DESeq2 dataset
 dds_stage3 <- DESeqDataSetFromMatrix(
   countData = count_data_stage3,
-  colData = data.frame(stage_group_detailed = col_data_stage3$stage_group_detailed, row.names = colnames(count_data_stage3)),
+  colData = data.frame(stage_group_detailed = col_data_stage3$stage_group_detailed,
+                       row.names = colnames(count_data_stage3)),
   design = ~ stage_group_detailed
 )
 
-# Filter low counts
+# Filter low-expressed genes
 dds_stage3 <- dds_stage3[rowSums(counts(dds_stage3)) > 10, ]
 
 # Run DESeq2
 dds_stage3 <- DESeq(dds_stage3)
 
-# Get results for stage3 vs normal
-results_stage3_vs_normal <- results(dds_stage3, contrast = c("stage_group_detailed", "stage3", "normal"))
-data_frame_res_s3_vs_norm <- as.data.frame(results_stage3_vs_normal)
-data_frame_res_s3_vs_norm$gene_id <- rownames(data_frame_res_s3_vs_norm)
+# Extract results: Stage 3 vs Normal
+res_stage3_vs_normal <- results(dds_stage3, contrast = c("stage_group_detailed", "stage3", "normal"))
+res_df_stage3_vs_normal <- as.data.frame(res_stage3_vs_normal)
+res_df_stage3_vs_normal$gene_id <- rownames(res_df_stage3_vs_normal)
 
-# Filter DEGs with pvalue < 0.05 and |log2FC| > 1
-DEG_s3_vs_norm_df <- subset(
-  x = data_frame_res_s3_vs_norm,
-  subset = (pvalue < 0.05 & abs(log2FoldChange) > 1)
+# Clean Ensembl gene IDs (remove version suffix)
+res_df_stage3_vs_normal$clean_id <- sub("\\..*", "", res_df_stage3_vs_normal$gene_id)
+
+# Filter DEGs with significance (padj < 0.05 and |log2FC| > 1)
+DEGs_stage3_vs_normal <- subset(
+  res_df_stage3_vs_normal,
+  padj < 0.05 & abs(log2FoldChange) > 1
 )
 
-# Add clean gene ID column (remove version)
-DEG_s3_vs_norm_df$clean_id <- sub("\\..*", "", DEG_s3_vs_norm_df$gene_id)
+# Get upregulated genes (log2FC > 1)
+upregulated_df_s3_vs_norm <- DEGs_stage3_vs_normal[DEGs_stage3_vs_normal$log2FoldChange > 1, ]
 
-# Filter for upregulated genes only
-upregulated_df_s3_vs_norm <- DEG_s3_vs_norm_df[
-  DEG_s3_vs_norm_df$log2FoldChange > 1 & DEG_s3_vs_norm_df$padj < 0.05,
-]
+# Report result
+cat("Upregulated genes (Stage3 vs Normal):", nrow(upregulated_df_s3_vs_norm), "\n")
+
+
+# ------------------------------------------------------------------------------------------------------------------------------------------
+#Map symbols to genes for exporting
+# ------------------------------------------------------------------------------------------------------------------------------------------
+
+
+# Function to map Ensembl IDs (clean) to gene symbols
+map_ensembl_to_symbol <- function(ensembl_ids) {
+  mapped <- AnnotationDbi::select(
+    org.Hs.eg.db,
+    keys = ensembl_ids,
+    columns = c("SYMBOL"),
+    keytype = "ENSEMBL"
+  )
+  return(mapped)
+}
+
+
+# Helper function to export symbols only CSV
+export_symbols_csv <- function(clean_ids, filename) {
+  mapped <- map_ensembl_to_symbol(clean_ids)
+  mapped <- unique(mapped[!is.na(mapped$SYMBOL), ])
+  write.csv(mapped$SYMBOL, file = filename, row.names = FALSE, quote = FALSE)
+}
+
+# Stage 1
+export_symbols_csv(
+  upregulated_df_s1_vs_norm$clean_id,
+  "/Users/rauts/TCGA LUAD/upregulated_genes_stage1_vs_normal_symbols.csv"
+)
+
+export_symbols_csv(
+  DEG_s1_vs_norm_df$clean_id[DEG_s1_vs_norm_df$padj < 0.05 & abs(DEG_s1_vs_norm_df$log2FoldChange) > 1],
+  "/Users/rauts/TCGA LUAD/all_DEGs_stage1_vs_normal_symbols.csv"
+)
+
+# Stage 2
+export_symbols_csv(
+  upregulated_df_s2_vs_norm$clean_id,
+  "/Users/rauts/TCGA LUAD/upregulated_genes_stage2_vs_normal_symbols.csv"
+)
+
+export_symbols_csv(
+  DEGs_stage2_vs_normal$clean_id,
+  "/Users/rauts/TCGA LUAD/all_DEGs_stage2_vs_normal_symbols.csv"
+)
+
+# Stage 3
+export_symbols_csv(
+  upregulated_df_s3_vs_norm$clean_id,
+  "/Users/rauts/TCGA LUAD/upregulated_genes_stage3_vs_normal_symbols.csv"
+)
+
+export_symbols_csv(
+  DEGs_stage3_vs_normal$clean_id,
+  "/Users/rauts/TCGA LUAD/all_DEGs_stage3_vs_normal_symbols.csv"
+)
+
+# Stage 4
+export_symbols_csv(
+  upregulated_df_s4_vs_norm$clean_id,
+  "/Users/rauts/TCGA LUAD/upregulated_genes_stage4_vs_normal_symbols.csv"
+)
+
+export_symbols_csv(
+  DEG_s4_vs_norm_df$clean_id[DEG_s4_vs_norm_df$padj < 0.05 & abs(DEG_s4_vs_norm_df$log2FoldChange) > 1],
+  "/Users/rauts/TCGA LUAD/all_DEGs_stage4_vs_normal_symbols.csv"
+)
+
+
+
+
+
+
+
+
+
+
+# ------------------------------------------------------------------------------------------------------------------------------------------
+# Geo Database extraction
+# ------------------------------------------------------------------------------------------------------------------------------------------
+library(GEOquery)
+library(GEOmetadb)
+library(DBI)
+library(RSQLite)
+
+# Path to manually downloaded GEOmetadb.sqlite
+db_file <- "/Users/rauts/Downloads/GEOmetadb.sqlite"
+
+# Connect to database
+con <- dbConnect(SQLite(), dbname = db_file)
+
+# Query LUAD-related GSMs
+query <- "
+SELECT DISTINCT gsm, series_id as gse, characteristics_ch1
+FROM gsm
+WHERE LOWER(title) LIKE '%lung adenocarcinoma%'
+   OR LOWER(source_name_ch1) LIKE '%lung adenocarcinoma%'
+   OR LOWER(characteristics_ch1) LIKE '%lung adenocarcinoma%'
+"
+hits <- dbGetQuery(con, query)
+dbDisconnect(con)
+
+# Filter GSMs that mention staging
+stage_pattern <- "(stage[ ]?[i|1]+|stage[ ]?ii|stage[ ]?iii|stage[ ]?iv|stage[ ]?[1-4])"
+stage_hits <- hits[grepl(stage_pattern, tolower(hits$characteristics_ch1)), ]
+
+# Unique GSEs to download
+gse_stage_ids <- unique(stage_hits$gse)
+
+# Print stats before downloading
+cat("------------------------------------------------------------\n")
+cat("Number of GSE datasets with LUAD staging info:", length(gse_stage_ids), "\n")
+cat("GSE IDs:\n")
+print(gse_stage_ids)
+cat("------------------------------------------------------------\n")
+
+# Optional: Confirm before download
+confirm <- readline(prompt = "Proceed to download these datasets? (yes/no): ")
+if (tolower(confirm) != "yes") {
+  stop("Download canceled by user.")
+}
+
+# Save filtered list
+write.csv(data.frame(gse = gse_stage_ids), "LUAD_GSE_with_staging.csv", row.names = FALSE)
+
+# Download only relevant GSEs
+for (gse_id in gse_stage_ids) {
+  message("Downloading ", gse_id)
+  gse_list <- tryCatch(
+    getGEO(gse_id, GSEMatrix = TRUE),
+    error = function(e) {
+      message("Failed to fetch ", gse_id, ": ", e$message)
+      return(NULL)
+    }
+  )
+  if (!is.null(gse_list)) {
+    for (eset in gse_list) {
+      fname <- paste0(gse_id, "_", annotation(eset), ".rds")
+      saveRDS(eset, fname)
+      message("Saved ", fname)
+    }
+  }
+}

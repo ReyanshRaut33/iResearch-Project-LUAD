@@ -6,6 +6,9 @@ library(pheatmap)
 library(clusterProfiler)
 library(org.Hs.eg.db)
 library(ggpubr)
+library(tidyr)
+library(VennDiagram)
+library(grid)
 
 
 cancer_type <- "TCGA-LUAD"
@@ -322,16 +325,13 @@ plot_gene_expression <- function(gene_id, expr_matrix, metadata, group_column = 
 }
 
 #Change the stuff here and then run the function below
-top_gene <- rownames(DEG_s1_vs_s4_df[order(DEG_s1_vs_s4_df$padj), ])[1]
+top_gene <- rownames(DEG_s1_vs_s4_df[order(DEG_s2_3_4_vs_s1_df$baseMean), ])[5]
 
 
 
-plot_gene_expression(krt81_gene_id, exprSet, col_data_stage)
+plot_gene_expression(top_gene, exprSet, col_data_stage)
 
 
-
-
-AnnotationDbi::select(org.Hs.eg.db, keys = "KRT81", keytype = "SYMBOL", columns = "ENSEMBL")
 # ---------------------------------------------------------------------------------------------------------------------------
 # PCA PLOTS            :D Hope This Works                    "crossing my fingers"
 # ---------------------------------------------------------------------------------------------------------------------------
@@ -686,28 +686,6 @@ heatmap_plot(top10_ensembl, "Top 10 DEGs (Gene Symbols): Stage 1 vs Stages 2/3/4
 
 
 
-# Clean Ensembl IDs
-DEG_s2_3_4_vs_s1_df$ensembl_clean <- gsub("\\..*$", "", DEG_s2_3_4_vs_s1_df$gene_id)
-
-# Map to gene symbols
-gene_symbol_map <- AnnotationDbi::select(
-  org.Hs.eg.db,
-  keys = DEG_s2_3_4_vs_s1_df$ensembl_clean,
-  columns = c("SYMBOL"),
-  keytype = "ENSEMBL"
-)
-
-# Remove duplicates and NAs
-gene_symbol_map <- gene_symbol_map[!duplicated(gene_symbol_map$ENSEMBL) & !is.na(gene_symbol_map$SYMBOL), ]
-
-# Get top N gene symbols by padj
-top_gene_symbols <- head(gene_symbol_map$SYMBOL[match(
-  gsub("\\..*$", "", rownames(DEG_s2_3_4_vs_s1_df)),
-  gene_symbol_map$ENSEMBL
-)], 100)
-
-# Save to CSV
-write.csv(data.frame(symbol = top_gene_symbols), file = "top_100_DEGs_symbols.csv", row.names = FALSE)
 
 
 
@@ -732,58 +710,197 @@ write.csv(data.frame(symbol = top_gene_symbols), file = "top_100_DEGs_symbols.cs
 
 
 
-# Function to clean version suffix from Ensembl IDs in matrix rownames
-clean_ensembl_ids <- function(expr_matrix) {
-  rownames(expr_matrix) <- sub("\\..*$", "", rownames(expr_matrix))
-  return(expr_matrix)
-}
 
-# Function to get cleaned Ensembl ID from gene symbol
-get_ensembl_from_symbol <- function(gene_symbol) {
-  ensembl_with_version <- AnnotationDbi::select(
-    org.Hs.eg.db,
-    keys = gene_symbol,
-    keytype = "SYMBOL",
-    columns = "ENSEMBL"
-  )$ENSEMBL[1]
-  ensembl_clean <- sub("\\..*$", "", ensembl_with_version)
-  return(ensembl_clean)
-}
 
-# Function to plot gene expression with significance test
-plot_gene_expression <- function(gene_symbol, expr_matrix, metadata, group_col = "stage_group") {
-  expr_matrix <- clean_ensembl_ids(expr_matrix)
-  gene_id <- get_ensembl_from_symbol(gene_symbol)
+
+
+
+# ------------------------------
+# STEP 1: Define stage grouping
+# ------------------------------
+stage_group_detailed <- ifelse(
+  col_data$shortLetterCode == "NT", "normal",
+  ifelse(col_data$ajcc_pathologic_stage %in% c("Stage I", "Stage IA", "Stage IB"), "stage1",
+         ifelse(col_data$ajcc_pathologic_stage %in% c("Stage II", "Stage IIA", "Stage IIB"), "stage2",
+                ifelse(col_data$ajcc_pathologic_stage %in% c("Stage IIIA", "Stage IIIB"), "stage3",
+                       ifelse(col_data$ajcc_pathologic_stage == "Stage IV", "stage4", NA)))))
+col_data$stage_group_detailed <- factor(stage_group_detailed, levels = c("normal", "stage1", "stage2", "stage3", "stage4"))
+
+# Filter valid samples
+keep_samples <- !is.na(col_data$stage_group_detailed)
+count_data_detailed <- LUAD_Matrix[, keep_samples]
+col_data_detailed <- col_data[keep_samples, ]
+count_data_detailed <- count_data_detailed[, rownames(col_data_detailed)]
+
+# -----------------------------------
+# STEP 2: Run DESeq2 across all stages
+# -----------------------------------
+dds <- DESeqDataSetFromMatrix(countData = count_data_detailed,
+                              colData = col_data_detailed,
+                              design = ~ stage_group_detailed)
+dds <- dds[rowSums(counts(dds)) > 10, ]
+dds <- DESeq(dds)
+
+# -----------------------------------
+# STEP 3: Find upregulated genes per stage vs all other stages
+# -----------------------------------
+get_upregulated_genes_vs_others <- function(dds, stage_col = "stage_group_detailed", lfc_threshold = 1, padj_threshold = 0.05) {
+  stages <- levels(colData(dds)[[stage_col]])
+  stages <- stages[stages != "normal"]
+  upregulated_per_stage <- list()
   
-  if (!(gene_id %in% rownames(expr_matrix))) {
-    stop(paste("Gene", gene_symbol, "with Ensembl ID", gene_id, "not found in expression matrix."))
+  for (stage in stages) {
+    others <- setdiff(stages, stage)
+    colData(dds)[[stage_col]] <- relevel(factor(colData(dds)[[stage_col]]), ref = stage)
+    dds_tmp <- dds[, colData(dds)[[stage_col]] %in% c(stage, others)]
+    dds_tmp$stage_vs_others <- ifelse(colData(dds_tmp)[[stage_col]] == stage, stage, "others")
+    dds_tmp$stage_vs_others <- factor(dds_tmp$stage_vs_others, levels = c("others", stage))
+    design(dds_tmp) <- ~ stage_vs_others
+    dds_tmp <- DESeq(dds_tmp)
+    res <- results(dds_tmp, contrast = c("stage_vs_others", stage, "others"))
+    up_genes <- rownames(res)[which(res$padj < padj_threshold & res$log2FoldChange > lfc_threshold)]
+    upregulated_per_stage[[stage]] <- up_genes
   }
   
-  expression_values <- expr_matrix[gene_id, ]
-  group_factor <- factor(metadata[colnames(expr_matrix), group_col])
-  
-  df <- data.frame(Expression = as.numeric(expression_values), Group = group_factor)
-  
-  # Plot using ggplot2 with Wilcoxon test significance
-  p <- ggplot(df, aes(x = Group, y = Expression, fill = Group)) +
-    geom_boxplot(outlier.shape = NA, alpha = 0.7) +
-    geom_jitter(width = 0.15, alpha = 0.4, size = 1.5) +
-    stat_compare_means(method = "wilcox.test", label = "p.signif", hide.ns = TRUE) +
-    labs(
-      title = paste("Expression of", gene_symbol, "by", group_col),
-      x = group_col,
-      y = "Normalized Expression"
-    ) +
-    scale_fill_brewer(palette = "Set2") +
-    theme_minimal() +
-    theme(legend.position = "none", plot.title = element_text(hjust = 0.5))
-  
-  print(p)
+  return(upregulated_per_stage)
 }
 
+up_genes_per_stage <- get_upregulated_genes_vs_others(dds)
 
 
-plot_gene_expression("WNT16", exprSet, col_data_stage, group_col = "stage_group")
+# --------------------------------------------
+# STEP 3.5: Find genes upregulated in stages 2+3+4 vs stage 1
+# --------------------------------------------
+get_upregulated_cluster_vs_stage1 <- function(dds, lfc_threshold = 1, padj_threshold = 0.05) {
+  colData(dds)$cluster_vs_stage1 <- ifelse(colData(dds)$stage_group_detailed == "stage1", "stage1",
+                                           ifelse(colData(dds)$stage_group_detailed %in% c("stage2", "stage3", "stage4"), "stages234", NA))
+  dds_cluster <- dds[, !is.na(colData(dds)$cluster_vs_stage1)]
+  dds_cluster$cluster_vs_stage1 <- factor(dds_cluster$cluster_vs_stage1, levels = c("stage1", "stages234"))
+  design(dds_cluster) <- ~ cluster_vs_stage1
+  dds_cluster <- DESeq(dds_cluster)
+  res_cluster <- results(dds_cluster, contrast = c("cluster_vs_stage1", "stages234", "stage1"))
+  up_genes <- rownames(res_cluster)[which(res_cluster$padj < padj_threshold & res_cluster$log2FoldChange > lfc_threshold)]
+  return(up_genes)
+}
+
+# Run it
+up_genes_cluster_vs_stage1 <- get_upregulated_cluster_vs_stage1(dds)
+
+
+
+get_genes_up_in_any_234_vs_stage1 <- function(dds, lfc_threshold = 1, padj_threshold = 0.05) {
+  stages_to_compare <- c("stage2", "stage3", "stage4")
+  all_genes <- list()
+  
+  for (stage in stages_to_compare) {
+    dds_tmp <- dds[, colData(dds)$stage_group_detailed %in% c("stage1", stage)]
+    dds_tmp$comparison <- factor(ifelse(colData(dds_tmp)$stage_group_detailed == stage, stage, "stage1"), levels = c("stage1", stage))
+    design(dds_tmp) <- ~ comparison
+    dds_tmp <- DESeq(dds_tmp)
+    res <- results(dds_tmp, contrast = c("comparison", stage, "stage1"))
+    up_genes <- rownames(res)[which(res$padj < padj_threshold & res$log2FoldChange > lfc_threshold)]
+    all_genes[[stage]] <- up_genes
+  }
+  
+  unique(unlist(all_genes))
+}
+
+upregulated_in_any234_vs_stage1 <- get_genes_up_in_any_234_vs_stage1(dds)
+any234_symbols <- get_gene_symbols(upregulated_in_any234_vs_stage1)
+
+# ------------------------------
+# STEP 4: Annotate gene symbols
+# ------------------------------
+get_gene_symbols <- function(ensembl_ids) {
+  ids_no_ver <- gsub("\\..*$", "", ensembl_ids)
+  symbols <- mapIds(org.Hs.eg.db,
+                    keys = ids_no_ver,
+                    column = "SYMBOL",
+                    keytype = "ENSEMBL",
+                    multiVals = "first")
+  symbols <- symbols[!is.na(symbols)]
+  return(symbols)
+}
+
+symbol_lists <- lapply(up_genes_per_stage, get_gene_symbols)
+
+# Annotate symbols for stages 2+3+4 vs stage 1
+cluster_symbols <- get_gene_symbols(up_genes_cluster_vs_stage1)
+
+#----------------------------------
+# STEP 5: Combine into one dataframe
+#----------------------------------
+
+# Create main upregulated dataframe from symbol_lists
+all_upregulated <- bind_rows(
+  lapply(names(symbol_lists), function(stage) {
+    if (length(symbol_lists[[stage]]) == 0) {
+      data.frame(Stage = stage, Gene = NA_character_)
+    } else {
+      data.frame(Stage = stage, Gene = unname(symbol_lists[[stage]]))
+    }
+  }), .id = "id"
+) %>% select(-id)
+
+# Add the stages234_vs_stage1 comparison as a new row
+cluster_df <- if (length(cluster_symbols) == 0) {
+  data.frame(Stage = "stages234_vs_stage1", Gene = NA_character_)
+} else {
+  data.frame(Stage = "stages234_vs_stage1", Gene = unname(cluster_symbols))
+}
+
+all_upregulated <- bind_rows(all_upregulated, cluster_df)
+
+any234_df <- if (length(any234_symbols) == 0) {
+  data.frame(Stage = "any_stage234_vs_stage1", Gene = NA_character_)
+} else {
+  data.frame(Stage = "any_stage234_vs_stage1", Gene = unique(unname(any234_symbols)))
+}
+
+all_upregulated <- bind_rows(all_upregulated, any234_df)
+
+all_upregulated$Stage <- factor(all_upregulated$Stage, levels = c(
+  "stage1", "stage2", "stage3", "stage4", "stages234_vs_stage1", "any_stage234_vs_stage1"
+))
+
+
+
+# ------------------------------
+# STEP 6: Plot visualization
+# ------------------------------
+# Count bar plot
+gene_counts <- all_upregulated %>%
+  group_by(Stage) %>%
+  summarise(Count = sum(!is.na(Gene)))
+
+ggplot(gene_counts, aes(x = Stage, y = Count, fill = Stage)) +
+  geom_col() +
+  geom_text(aes(label = Count), vjust = -0.5) +
+  scale_fill_manual(values = c(
+    "stage1" = "#1b9e77",
+    "stage2" = "#d95f02",
+    "stage3" = "#7570b3",
+    "stage4" = "#e7298a",
+    "stages234_vs_stage1" = "#66a61e",
+    "any_stage234_vs_stage1" = "#e6ab02"
+  )) +
+  theme_minimal() +
+  labs(title = "Upregulated Genes in LUAD Stages",
+       y = "Number of Upregulated Genes", x = "Stage Comparison")
+
+# Optional: List top genes per stage
+top_per_stage <- all_upregulated %>%
+  group_by(Stage) %>%
+  summarise(Genes = paste(na.omit(Gene)[1:10], collapse = ", "))  # Top 10 genes
+
+print(top_per_stage)
+
+
+
+
+genes_of_interest <- c("KRT81", "WNT16")
+
+filter(all_upregulated, Gene %in% genes_of_interest)
 
 
 
@@ -795,29 +912,157 @@ plot_gene_expression("WNT16", exprSet, col_data_stage, group_col = "stage_group"
 
 
 
-
-
-
-
-# Filter for significant upregulated genes (log2FC > 0, padj < 0.05)
-upregulated_deg <- subset(DEG_s2_3_4_vs_s1_df, padj < 0.05 & log2FoldChange > 0)
-
-# Clean Ensembl IDs (remove version suffix)
-upregulated_deg$ensembl_clean <- gsub("\\..*$", "", upregulated_deg$gene_id)
-
-# Map Ensembl gene IDs to official gene symbols
-gene_symbols <- AnnotationDbi::select(
-  org.Hs.eg.db,
-  keys = upregulated_deg$ensembl_clean,
-  columns = c("SYMBOL"),
-  keytype = "ENSEMBL"
+gene_lists <- list(
+  Stage1 = unique(unname(get_gene_symbols(up_genes_per_stage[["stage1"]]))),
+  Stage2 = unique(unname(get_gene_symbols(up_genes_per_stage[["stage2"]]))),
+  Stage3 = unique(unname(get_gene_symbols(up_genes_per_stage[["stage3"]]))),
+  Stage4 = unique(unname(get_gene_symbols(up_genes_per_stage[["stage4"]]))),
+  Cluster234_vs_1 = unique(unname(cluster_symbols)),
+  Any234_vs_1 = unique(unname(any234_symbols))
 )
 
-# Remove duplicates and NAs
-gene_symbols <- gene_symbols[!duplicated(gene_symbols$ENSEMBL) & !is.na(gene_symbols$SYMBOL), ]
+# Clean sets to remove NA or empty values
+gene_lists <- lapply(gene_lists, function(x) x[!is.na(x)])
 
-# Keep only symbols for the genes we want
-upregulated_symbols <- gene_symbols$SYMBOL
 
-# Write to CSV (one column with header "Gene")
-write.csv(data.frame(Gene = upregulated_symbols), "upregulated_stage234_vs_stage1_symbols.csv", row.names = FALSE, quote = FALSE)
+
+
+
+venn1 <- venn.diagram(
+  x = gene_lists[c("Stage1", "Stage2", "Stage3", "Stage4", "Cluster234_vs_1")],
+  filename = NULL,
+  category.names = c("Stage 1", "Stage 2", "Stage 3", "Stage 4", "Cluster 2/3/4 vs 1"),
+  output = TRUE,
+  imagetype = "png",
+  height = 700,
+  width = 700,
+  resolution = 300,
+  compression = "lzw",
+  fill = c("#1b9e77", "#d95f02", "#7570b3", "#e7298a", "#66a61e"),
+  lwd = 2,
+  cex = 1,
+  fontface = "bold",
+  cat.cex = 1,
+  cat.fontface = "bold",
+  margin = 0.05
+)
+
+grid.newpage()
+grid.draw(venn1)
+
+
+
+
+venn2 <- venn.diagram(
+  x = gene_lists[c("Stage1", "Stage2", "Stage3", "Stage4", "Any234_vs_1")],
+  filename = NULL,
+  category.names = c("Stage 1", "Stage 2", "Stage 3", "Stage 4", "Any 2 or 3 or 4 vs 1"),
+  output = TRUE,
+  imagetype = "png",
+  height = 700,
+  width = 700,
+  resolution = 300,
+  compression = "lzw",
+  fill = c("#1b9e77", "#d95f02", "#7570b3", "#e7298a", "#e6ab02"),
+  lwd = 2,
+  cex = 1,
+  fontface = "bold",
+  cat.cex = 1,
+  cat.fontface = "bold",
+  margin = 0.05
+)
+
+grid.newpage()
+grid.draw(venn2)
+
+
+
+
+venn3 <- venn.diagram(
+  x = gene_lists[c("Cluster234_vs_1", "Any234_vs_1")],
+  filename = NULL,
+  category.names = c("Cluster 2/3/4 vs 1", "Any 2 or 3 or 4 vs 1"),
+  output = TRUE,
+  imagetype = "png",
+  height = 700,
+  width = 700,
+  resolution = 300,
+  compression = "lzw",
+  fill = c("#66a61e", "#e6ab02"),
+  lwd = 2,
+  cex = 1,
+  fontface = "bold",
+  cat.cex = 1,
+  cat.fontface = "bold",
+  margin = 0.05
+)
+
+grid.newpage()
+grid.draw(venn3)
+
+
+
+
+
+
+
+
+
+
+vsd <- vst(dds, blind = FALSE)  # vst of DESeq2 object with detailed stages
+exprSet <- assay(vsd)
+
+# Subset samples to only those with detailed stages (no NAs)
+valid_samples <- !is.na(colData(dds)$stage_group_detailed)
+exprSet_sub <- exprSet[, valid_samples]
+col_data_sub <- colData(dds)[valid_samples, ]
+
+# Transpose expression matrix for PCA (samples as rows)
+exprSet_t <- t(exprSet_sub)
+
+# Run PCA
+pca <- prcomp(exprSet_t, center = TRUE, scale. = TRUE)
+
+# Calculate percent variance explained
+percentVar <- round(100 * (pca$sdev^2 / sum(pca$sdev^2)), 1)
+
+# Create dataframe for plotting
+pca_df <- data.frame(
+  PC1 = pca$x[,1],
+  PC2 = pca$x[,2],
+  stage_group = col_data_sub$stage_group_detailed,
+  sample = rownames(pca$x)
+)
+
+plot_pca_stage <- function(pca_df, percentVar, include_stage1 = TRUE, include_normal = FALSE) {
+  
+  # Filter based on user input
+  filtered_df <- pca_df %>%
+    filter(
+      (include_stage1 | stage_group != "stage1") &
+        (include_normal | stage_group != "normal")
+    )
+  
+  # Define colors dynamically based on which groups remain
+  colors_list <- c()
+  if ("normal" %in% filtered_df$stage_group) colors_list["normal"] <- "green"
+  if ("stage1" %in% filtered_df$stage_group) colors_list["stage1"] <- "red"
+  if ("stage2" %in% filtered_df$stage_group) colors_list["stage2"] <- "orange"
+  if ("stage3" %in% filtered_df$stage_group) colors_list["stage3"] <- "black"
+  if ("stage4" %in% filtered_df$stage_group) colors_list["stage4"] <- "blue"
+  
+  # Plot
+  ggplot(filtered_df, aes(x = PC1, y = PC2, color = stage_group)) +
+    geom_point(size = 3, alpha = 0.5) +
+    stat_ellipse(aes(group = stage_group), type = "norm", linetype = 2) +
+    labs(
+      title = "PCA of LUAD Gene Expression by Stage",
+      x = paste0("PC1: ", percentVar[1], "% variance"),
+      y = paste0("PC2: ", percentVar[2], "% variance"),
+      color = "Stage"
+    ) +
+    theme_minimal() +
+    scale_color_manual(values = colors_list)
+}
+
+plot_pca_stage(pca_df, percentVar, include_stage1 = TRUE, include_normal = TRUE)

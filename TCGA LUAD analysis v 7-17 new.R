@@ -1054,7 +1054,10 @@ plot_pca_stage <- function(pca_df, percentVar, include_stage1 = TRUE, include_no
   if ("stage3" %in% filtered_df$stage_group) colors_list["stage3"] <- "black"
   if ("stage4" %in% filtered_df$stage_group) colors_list["stage4"] <- "blue"
   
-  # Plot
+  # Calculate range and add padding on PC1
+  pc1_range <- range(filtered_df$PC1)
+  padding <- (pc1_range[2] - pc1_range[1]) * 0.2  # 20% padding
+  
   ggplot(filtered_df, aes(x = PC1, y = PC2, color = stage_group)) +
     geom_point(size = 3, alpha = 0.5) +
     stat_ellipse(aes(group = stage_group), type = "norm", linetype = 2) +
@@ -1065,7 +1068,334 @@ plot_pca_stage <- function(pca_df, percentVar, include_stage1 = TRUE, include_no
       color = "Stage"
     ) +
     theme_minimal() +
-    scale_color_manual(values = colors_list)
+    scale_color_manual(values = colors_list) +
+    coord_cartesian(xlim = c(pc1_range[1] - padding, pc1_range[2] + padding))
 }
 
-plot_pca_stage(pca_df, percentVar, include_stage1 = FALSE, include_normal = FALSE, include_stage2 = TRUE, include_stage3 = TRUE, include_stage4 = TRUE)
+plot_pca_stage(pca_df, percentVar, include_stage1 = TRUE, include_normal = TRUE, include_stage2 = TRUE, include_stage3 = TRUE, include_stage4 = TRUE)
+
+
+# Define cutoffs
+log2FC_cutoff <- 1        # fold change cutoff, e.g., 2-fold
+padj_cutoff <- 0.05       # adjusted p-value cutoff
+
+res_df <- results_stage2_3_4_vs_stage1
+
+# Add a column to define significance categories for coloring (called 'threshold' here)
+res_df$threshold <- "Not Sig"
+res_df$threshold[res_df$log2FoldChange > log2FC_cutoff & res_df$padj < padj_cutoff] <- "Upregulated"
+res_df$threshold[res_df$log2FoldChange < -log2FC_cutoff & res_df$padj < padj_cutoff] <- "Downregulated"
+
+theme_update(plot.title = element_text(hjust = 0.5))
+ggplot(res_df, aes(x = log2FoldChange, y = -log10(padj), color = threshold)) +
+  geom_point(alpha = 0.6, size = 1.5) +
+  scale_color_manual(values = c("Downregulated" = "blue", "Upregulated" = "red", "Not Sig" = "grey")) +
+  theme(plot.title = element_text(hjust = 1)) +
+  theme_minimal() +
+  labs(
+    title = "Volcano Plot: Stages 234 vs Stage1 DEGs",
+    x = "log2 Fold Change",
+    y = "-log10 Adjusted P-value"
+  )
+
+
+
+
+
+
+
+
+
+
+
+
+
+# ------------------------------------------------------------------------------------------------------------------------------------------
+# ------------------------------------------------------------------------------------------------------------------------------------------
+# ------------------------------------------------------------------------------------------------------------------------------------------
+# ------------------------------------------------------------------------------------------------------------------------------------------
+# ------------------------------------------------------------------------------------------------------------------------------------------
+# ------------------------------------------------------------------------------------------------------------------------------------------
+# ------------------------------------------------------------------------------------------------------------------------------------------
+# ------------------------------------------------------------------------------------------------------------------------------------------
+# ------------------------------------------------------------------------------------------------------------------------------------------
+# ------------------------------------------------------------------------------------------------------------------------------------------
+# ------------------------------------------------------------------------------------------------------------------------------------------
+# ------------------------------------------------------------------------------------------------------------------------------------------
+# Restart: All stages now
+# ------------------------------------------------------------------------------------------------------------------------------------------
+# ------------------------------------------------------------------------------------------------------------------------------------------
+# ------------------------------------------------------------------------------------------------------------------------------------------
+# ------------------------------------------------------------------------------------------------------------------------------------------
+# ------------------------------------------------------------------------------------------------------------------------------------------
+# ------------------------------------------------------------------------------------------------------------------------------------------
+# ------------------------------------------------------------------------------------------------------------------------------------------
+# ------------------------------------------------------------------------------------------------------------------------------------------
+# ------------------------------------------------------------------------------------------------------------------------------------------
+
+# Show unique stage values and how many samples have each
+table(colData(dds)$ajcc_pathologic_stage, useNA = "ifany")
+# Cross-tab of ajcc_pathologic_stage and sample type
+table(colData(dds)$ajcc_pathologic_stage, colData(dds)$shortLetterCode, useNA = "ifany")
+
+
+
+
+
+
+# Create new stage_group_detailed column
+colData(dds)$stage_group_detailed <- NA
+
+# Map based on ajcc_pathologic_stage
+colData(dds)$stage_group_detailed[colData(dds)$ajcc_pathologic_stage %in% c("Stage I", "Stage IA", "Stage IB")] <- "stage1"
+colData(dds)$stage_group_detailed[colData(dds)$ajcc_pathologic_stage %in% c("Stage II", "Stage IIA", "Stage IIB")] <- "stage2"
+colData(dds)$stage_group_detailed[colData(dds)$ajcc_pathologic_stage %in% c("Stage IIIA", "Stage IIIB")] <- "stage3"
+colData(dds)$stage_group_detailed[colData(dds)$ajcc_pathologic_stage == "Stage IV"] <- "stage4"
+
+# Set "normal" based on sample type (NT)
+colData(dds)$stage_group_detailed[which(colData(dds)$shortLetterCode == "NT")] <- "normal"
+
+# Optional: see result counts
+table(colData(dds)$stage_group_detailed, useNA = "ifany")
+
+
+
+
+design(dds)
+
+
+# Convert stage_group_detailed to a factor
+colData(dds)$stage_group_detailed <- as.factor(colData(dds)$stage_group_detailed)
+
+# 1. Perform VST normalization
+vsd <- vst(dds, blind = FALSE)
+exprSet <- assay(vsd)  # genes x samples
+
+# 2. Subset to only samples with valid stage_group_detailed
+valid_samples <- !is.na(colData(dds)$stage_group_detailed)
+exprSet_sub <- exprSet[, valid_samples]
+col_data_sub <- colData(dds)[valid_samples, ]
+
+# 3. Transpose expression matrix (samples as rows)
+exprSet_transposed <- t(exprSet_sub)
+
+# 4. Save expression matrix to CSV
+write.csv(exprSet_transposed, "expression_matrix_luad_stages.csv")
+
+# 5. Save stage labels to CSV (with sample IDs as rownames)
+labels_df <- data.frame(stage_group_detailed = col_data_sub$stage_group_detailed)
+rownames(labels_df) <- rownames(col_data_sub)
+write.csv(labels_df, "labels_luad_stages.csv")
+
+# Define the directory path with correct folder name
+output_dir <- "/Users/rauts/TCGA LUAD"
+
+# Make sure the directory exists
+if (!dir.exists(output_dir)) {
+  dir.create(output_dir, recursive = TRUE)
+}
+
+# Write expression matrix CSV
+write.csv(exprSet_transposed, file = file.path(output_dir, "expression_matrix_luad_stages.csv"))
+
+# Write stage labels CSV
+write.csv(labels_df, file = file.path(output_dir, "labels_luad_stages.csv"))
+
+
+
+
+
+# Make sure your dds has the stage_group_detailed factor with levels: normal, stage1, stage2, stage3, stage4
+dds$stage_group_detailed <- factor(dds$stage_group_detailed, levels = c("normal", "stage1", "stage2", "stage3", "stage4"))
+
+# Re-run DESeq (if not already done)
+dds <- DESeq(dds)
+
+# Initialize list for DEGs per stage
+deg_list <- list()
+
+# Loop over cancer stages vs normal
+for(stage in levels(dds$stage_group_detailed)[-1]) {
+  res <- results(dds, contrast = c("stage_group_detailed", stage, "normal"))
+  
+  # Filter significant DEGs (padj < 0.05 & |log2FC| > 1)
+  sig_res <- res[which(res$padj < 0.05 & abs(res$log2FoldChange) > 1), ]
+  
+  deg_list[[stage]] <- rownames(sig_res)
+}
+
+# Combine all unique DEGs
+all_degs <- unique(unlist(deg_list))
+
+# Set output directory (your folder)
+output_dir <- "/Users/rauts/TCGA LUAD"
+if (!dir.exists(output_dir)) dir.create(output_dir, recursive = TRUE)
+
+# Write DEG gene list to your folder
+write.csv(data.frame(gene=all_degs), file = file.path(output_dir, "DEG_gene_list_for_ML.csv"), row.names = FALSE, quote = FALSE)
+
+# Optional: print DEG counts per stage
+print(sapply(deg_list, length))
+
+
+
+
+
+
+# ------------------------------------------------------------------------------------------------------------------------------------------
+# ------------------------------------------------------------------------------------------------------------------------------------------
+# ------------------------------------------------------------------------------------------------------------------------------------------
+# ------------------------------------------------------------------------------------------------------------------------------------------
+# ------------------------------------------------------------------------------------------------------------------------------------------
+# ------------------------------------------------------------------------------------------------------------------------------------------
+# ------------------------------------------------------------------------------------------------------------------------------------------
+# ------------------------------------------------------------------------------------------------------------------------------------------
+# ------------------------------------------------------------------------------------------------------------------------------------------
+# ------------------------------------------------------------------------------------------------------------------------------------------
+# ------------------------------------------------------------------------------------------------------------------------------------------
+# ------------------------------------------------------------------------------------------------------------------------------------------
+# Restart: Normal vs individual stages
+# ------------------------------------------------------------------------------------------------------------------------------------------
+# ------------------------------------------------------------------------------------------------------------------------------------------
+# ------------------------------------------------------------------------------------------------------------------------------------------
+# ------------------------------------------------------------------------------------------------------------------------------------------
+# ------------------------------------------------------------------------------------------------------------------------------------------
+# ------------------------------------------------------------------------------------------------------------------------------------------
+# ------------------------------------------------------------------------------------------------------------------------------------------
+# ------------------------------------------------------------------------------------------------------------------------------------------
+# ------------------------------------------------------------------------------------------------------------------------------------------
+
+
+
+
+
+
+# ------------------------------------------------------------------------------------------------------------------------------------------
+#Get the upregulated genes between stage 1 and normal
+# ------------------------------------------------------------------------------------------------------------------------------------------
+
+str(DEG_s1_vs_norm_df)
+
+# Add column with version-stripped Ensembl IDs
+DEG_s1_vs_norm_df$clean_id <- sub("\\..*", "", DEG_s1_vs_norm_df$gene_id)
+
+upregulated_df_s1_vs_norm <- DEG_s1_vs_norm_df[
+  DEG_s1_vs_norm_df$log2FoldChange > 1 & DEG_s1_vs_norm_df$padj < 0.05,]
+
+
+
+
+
+# ------------------------------------------------------------------------------------------------------------------------------------------
+#Get the upregulated genes between stage 4 and normal
+# ------------------------------------------------------------------------------------------------------------------------------------------
+
+str(DEG_s4_vs_norm_df)
+
+# Add column with version-stripped Ensembl IDs
+DEG_s4_vs_norm_df$clean_id <- sub("\\..*", "", DEG_s4_vs_norm_df$gene_id)
+
+upregulated_df_s4_vs_norm <- DEG_s4_vs_norm_df[
+  DEG_s4_vs_norm_df$log2FoldChange > 1 & DEG_s4_vs_norm_df$padj < 0.05,]
+
+# ------------------------------------------------------------------------------------------------------------------------------------------
+#Get the upregulated genes between stage 2 and normal
+# ------------------------------------------------------------------------------------------------------------------------------------------
+
+# Clean and classify pathological stage into stage groups
+stage_group_detailed <- ifelse(col_data_copy$shortLetterCode == "NT", "normal",
+                               ifelse(col_data_copy$ajcc_pathologic_stage %in% c("Stage I", "Stage IA", "Stage IB"), "stage1",
+                                      ifelse(col_data_copy$ajcc_pathologic_stage %in% c("Stage II", "Stage IIA", "Stage IIB"), "stage2",
+                                             ifelse(col_data_copy$ajcc_pathologic_stage %in% c("Stage IIIA", "Stage IIIB"), "stage3",
+                                                    ifelse(col_data_copy$ajcc_pathologic_stage == "Stage IV", "stage4", NA)))))
+
+col_data_copy$stage_group_detailed <- factor(stage_group_detailed, levels = c("normal", "stage1", "stage2", "stage3", "stage4"))
+
+keep_stage2 <- col_data_copy$stage_group_detailed %in% c("normal", "stage2")
+col_data_stage2 <- col_data_copy[keep_stage2, ]
+count_data_stage2 <- count_data_copy[, keep_stage2]
+
+dds_stage2 <- DESeqDataSetFromMatrix(
+  countData = count_data_stage2,
+  colData = data.frame(stage_group_detailed = col_data_stage2$stage_group_detailed, row.names = colnames(count_data_stage2)),
+  design = ~ stage_group_detailed
+)
+
+dds_stage2 <- dds_stage2[rowSums(counts(dds_stage2)) > 10, ]
+dds_stage2 <- DESeq(dds_stage2)
+
+results_stage2_vs_normal <- results(dds_stage2, contrast = c("stage_group_detailed", "stage2", "normal"))
+data_frame_res_s2_vs_norm <- as.data.frame(results_stage2_vs_normal)
+data_frame_res_s2_vs_norm$gene_id <- rownames(data_frame_res_s2_vs_norm)
+
+DEG_s2_vs_norm_df <- subset(
+  x = data_frame_res_s2_vs_norm,
+  subset = (pvalue < 0.05 & abs(log2FoldChange) > 1)
+)
+
+
+
+# Add column with version-stripped Ensembl IDs (remove suffix after dot)
+DEG_s2_vs_norm_df$clean_id <- sub("\\..*", "", DEG_s2_vs_norm_df$gene_id)
+
+# Filter for significantly upregulated genes only (log2FC > 1, padj < 0.05)
+upregulated_df_s2_vs_norm <- DEG_s2_vs_norm_df[
+  DEG_s2_vs_norm_df$log2FoldChange > 1 & DEG_s2_vs_norm_df$padj < 0.05, 
+]
+
+
+
+
+
+# ------------------------------------------------------------------------------------------------------------------------------------------
+#Get the upregulated genes between stage 3 and normal
+# ------------------------------------------------------------------------------------------------------------------------------------------
+
+
+
+
+# Create stage group detailed (including stage3)
+stage_group_detailed <- ifelse(col_data_copy$shortLetterCode == "NT", "normal",
+                               ifelse(col_data_copy$ajcc_pathologic_stage %in% c("Stage I", "Stage IA", "Stage IB"), "stage1",
+                                      ifelse(col_data_copy$ajcc_pathologic_stage %in% c("Stage II", "Stage IIA", "Stage IIB"), "stage2",
+                                             ifelse(col_data_copy$ajcc_pathologic_stage %in% c("Stage IIIA", "Stage IIIB"), "stage3",
+                                                    ifelse(col_data_copy$ajcc_pathologic_stage == "Stage IV", "stage4", NA)))))
+
+col_data_copy$stage_group_detailed <- factor(stage_group_detailed, levels = c("normal", "stage1", "stage2", "stage3", "stage4"))
+
+# Filter for normal and stage3 samples only
+keep_stage3 <- col_data_copy$stage_group_detailed %in% c("normal", "stage3")
+col_data_stage3 <- col_data_copy[keep_stage3, ]
+count_data_stage3 <- count_data_copy[, keep_stage3]
+
+# Create DESeq2 dataset for stage3 vs normal
+dds_stage3 <- DESeqDataSetFromMatrix(
+  countData = count_data_stage3,
+  colData = data.frame(stage_group_detailed = col_data_stage3$stage_group_detailed, row.names = colnames(count_data_stage3)),
+  design = ~ stage_group_detailed
+)
+
+# Filter low counts
+dds_stage3 <- dds_stage3[rowSums(counts(dds_stage3)) > 10, ]
+
+# Run DESeq2
+dds_stage3 <- DESeq(dds_stage3)
+
+# Get results for stage3 vs normal
+results_stage3_vs_normal <- results(dds_stage3, contrast = c("stage_group_detailed", "stage3", "normal"))
+data_frame_res_s3_vs_norm <- as.data.frame(results_stage3_vs_normal)
+data_frame_res_s3_vs_norm$gene_id <- rownames(data_frame_res_s3_vs_norm)
+
+# Filter DEGs with pvalue < 0.05 and |log2FC| > 1
+DEG_s3_vs_norm_df <- subset(
+  x = data_frame_res_s3_vs_norm,
+  subset = (pvalue < 0.05 & abs(log2FoldChange) > 1)
+)
+
+# Add clean gene ID column (remove version)
+DEG_s3_vs_norm_df$clean_id <- sub("\\..*", "", DEG_s3_vs_norm_df$gene_id)
+
+# Filter for upregulated genes only
+upregulated_df_s3_vs_norm <- DEG_s3_vs_norm_df[
+  DEG_s3_vs_norm_df$log2FoldChange > 1 & DEG_s3_vs_norm_df$padj < 0.05,
+]
